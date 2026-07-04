@@ -1,49 +1,36 @@
+"""
+utils/pdf_extractor.py
+
+Extracts plain text from a PDF byte string.
+Tries pdfplumber first (better layout handling), falls back to pypdf.
+"""
+
 import io
+
 
 def extract_text_from_pdf(file_bytes: bytes) -> str:
     """
-    Extract text from PDF using:
-    1. pdfplumber (primary)
-    2. pypdf (fallback)
+    Returns extracted plain text from a PDF.
+    Returns an empty string if both extractors fail or the PDF is scanned.
     """
-
     text = ""
 
-    # -----------------------
-    # 1. pdfplumber
-    # -----------------------
+    # ── Primary: pdfplumber ───────────────────────────────────
     try:
         import pdfplumber
-
         with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
-            pages = []
-            for page in pdf.pages:
-                page_text = page.extract_text()
-                if page_text:
-                    pages.append(page_text)
-
-            text = "\n".join(pages).strip()
-
+            pages = [p.extract_text() for p in pdf.pages if p.extract_text()]
+        text = "\n".join(pages).strip()
     except Exception:
         text = ""
 
-    # -----------------------
-    # 2. fallback pypdf
-    # -----------------------
+    # ── Fallback: pypdf ───────────────────────────────────────
     if not text:
         try:
             from pypdf import PdfReader
-
             reader = PdfReader(io.BytesIO(file_bytes))
-            pages = []
-
-            for page in reader.pages:
-                page_text = page.extract_text()
-                if page_text:
-                    pages.append(page_text)
-
-            text = "\n".join(pages).strip()
-
+            pages  = [p.extract_text() for p in reader.pages if p.extract_text()]
+            text   = "\n".join(pages).strip()
         except Exception:
             text = ""
 

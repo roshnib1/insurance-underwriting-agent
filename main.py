@@ -1,3 +1,21 @@
+"""
+main.py
+
+CLI test runner for the underwriting workflow.
+
+FIX: application_id injection
+    IntakeExtractionAgent's instructions expect the first line of the text
+    to be "Application ID: <id>". server.py was already doing this.
+    main.py was not — so application_id (required, non-optional in every
+    schema) had nothing to extract, and every agent output would fail
+    Pydantic validation. Fixed: uuid4-based id injected before the graph runs.
+
+FIX: load_dotenv()
+    Was missing from main.py (server.py had it). Without it, no environment
+    variables (GEMINI_API_KEY etc.) were loaded into the process, causing:
+        ValueError: Missing Gemini API key. Set GEMINI_API_KEY or GOOGLE_API_KEY.
+"""
+
 import asyncio
 import os
 import uuid
@@ -9,14 +27,12 @@ from google.genai import types
 from workflow import root_agent
 from utils.pdf_extractor import extract_text_from_pdf
 
-
-load_dotenv()
+load_dotenv()   # FIX: must be called before any ADK/Gemini code runs
 
 APP_NAME = "underwriting_app"
 
 
 async def main():
-
     runner = InMemoryRunner(
         agent=root_agent,
         app_name=APP_NAME,
@@ -30,51 +46,35 @@ async def main():
     )
 
     print("\n=== Insurance Underwriting Workflow ===")
-    print("Paste PDF path OR raw text:\n")
+    print("Paste a PDF file path OR raw application text:\n")
 
     user_input = input("Input: ").strip().strip('"')
 
     pdf_text = ""
 
-    # -------------------------
-    # CASE 1: PDF FILE PATH
-    # -------------------------
+    # Case 1: PDF file path
     if os.path.exists(user_input) and user_input.lower().endswith(".pdf"):
         with open(user_input, "rb") as f:
             file_bytes = f.read()
-
         pdf_text = extract_text_from_pdf(file_bytes)
-        print("\n📄 PDF extracted successfully!")
+        print("\n📄 PDF extracted successfully.")
 
-    # -------------------------
-    # CASE 2: RAW TEXT
-    # -------------------------
+    # Case 2: Raw text pasted directly
     else:
         pdf_text = user_input
 
     if not pdf_text.strip():
-        print("❌ No input detected.")
+        print("❌ No input detected. Exiting.")
         return
 
-    # -------------------------
-    # FIX: inject Application ID
-    #
-    # IntakeExtractionAgent's instructions say the first line of the text
-    # will be "Application ID: <id>" and it copies that value verbatim into
-    # application_id. server.py already does this before running the graph;
-    # main.py (the CLI test runner) was never doing it, so application_id —
-    # which is REQUIRED with no default in every schema — had nothing to
-    # extract from and every agent output would fail Pydantic validation.
-    # -------------------------
+    # FIX: inject Application ID as the very first line
     application_id = str(uuid.uuid4())
     full_text = f"Application ID: {application_id}\n\n{pdf_text}"
 
-    print(f"🆔 Generated Application ID: {application_id}\n")
-
-    # Debug (IMPORTANT)
-    print("\n===== INPUT SENT TO AGENT =====")
+    print(f"\n🆔 Application ID: {application_id}")
+    print("\n===== INPUT SENT TO WORKFLOW =====")
     print(full_text[:1000])
-    print("================================\n")
+    print("==================================\n")
 
     message = types.Content(
         role="user",

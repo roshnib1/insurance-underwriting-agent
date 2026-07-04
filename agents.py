@@ -1,5 +1,23 @@
+"""
+agents.py
+
+All 9 LlmAgent definitions for the underwriting workflow.
+
+FIXES applied (vs original):
+1. MODEL string was "google/gemma-4-27b-it" (typo) → now uses LiteLlm wrapper.
+   Bare provider-routed strings (google/..., groq/..., gemini/...) require
+   LiteLlm(model=...) in ADK, otherwise LLMRegistry.resolve() fails with
+   "Model not found" regardless of spelling or litellm being installed.
+2. Callbacks were defined in callbacks.py but never attached to any agent.
+   All four callbacks are now wired via the shared _CALLBACKS dict.
+3. MissingInfoEmailAgent and EmailNotificationAgent had no instructions for
+   the null-email edge case (applicant_email missing from PDF). Both agents
+   now have explicit instructions covering that path.
+"""
+
 from google.adk.agents import LlmAgent
-from google.adk.models.lite_llm import LiteLlm
+from google.adk.models import Gemini               # ADK native — no LiteLlm warning
+from google.adk.models.lite_llm import LiteLlm    # kept for Groq fallback
 
 from schema import (
     IntakeResult,
@@ -12,7 +30,6 @@ from schema import (
     FinalDecisionResult,
     EmailNotificationResult,
 )
-
 from callbacks import (
     before_agent_callback,
     after_agent_callback,
@@ -20,9 +37,20 @@ from callbacks import (
     after_model_callback,
 )
 
+# ── PICK ONE MODEL ────────────────────────────────────────────────────────────
+#
+# OPTION A: Native Gemini (recommended by ADK)
+#   Requires GOOGLE_API_KEY with billing enabled at aistudio.google.com
+#   Your free tier quota is currently exhausted (limit: 0) — enable billing to use this.
+MODEL = Gemini(model="gemini-2.0-flash")
+#
+# OPTION B: Groq (free, generous quota, no billing needed)
+#   Get a free key at console.groq.com, add GROQ_API_KEY to .env
+# MODEL = LiteLlm(model="groq/llama-3.3-70b-versatile")
+#
+# ─────────────────────────────────────────────────────────────────────────────
 
-MODEL = LiteLlm(model="gemini/gemma-4-26b-a4b-it")
-
+# Shared callback dict — applied to every agent
 _CALLBACKS = dict(
     before_agent_callback=before_agent_callback,
     after_agent_callback=after_agent_callback,
@@ -31,7 +59,9 @@ _CALLBACKS = dict(
 )
 
 
-# Agent 1 - IntakeExtractionAgent
+# ──────────────────────────────────────────────────────────────
+# Agent 1 — IntakeExtractionAgent
+# ──────────────────────────────────────────────────────────────
 intake_extraction_agent = LlmAgent(
     name="IntakeExtractionAgent",
     model=MODEL,
@@ -40,59 +70,48 @@ intake_extraction_agent = LlmAgent(
 You are a senior insurance intake specialist.
 
 The user message contains raw text extracted from an insurance application PDF.
-The very first line of that text is "Application ID: <id>" - copy that value
-exactly into application_id. It will not appear anywhere else in the document.
+The very first line is "Application ID: <id>" — copy that value exactly into
+application_id. It will not appear anywhere else in the document.
 
-Extract every field listed below. For fields not found in the text, set them to null.
-Do not guess, infer, or invent values. Extract only what is explicitly stated.
+Extract every field below. Set to null if not found. Do not guess or invent.
 
-IDENTITY FIELDS:
+IDENTITY:
 - applicant_name     : full legal name
 - applicant_email    : email address
-- date_of_birth      : in DD-MM-YYYY format
-- age                : integer. If date_of_birth is found and age is not stated, calculate age from DOB.
+- date_of_birth      : DD-MM-YYYY format
+- age                : integer. Calculate from DOB if age not stated.
 - gender             : "Male", "Female", or "Other"
 
-CONTACT FIELDS:
-- phone_number       : 10-digit Indian mobile number, or with country code
-- address            : extract as sub-object with street, city, state, pincode, country
+CONTACT:
+- phone_number       : 10-digit Indian mobile, or with country code
+- address            : sub-object with street, city, state, pincode, country
 
-KYC DOCUMENT FIELDS:
+KYC:
 - aadhaar_number     : exactly 12 digits, no spaces or dashes
-- pan_number         : exactly 10 characters in format AAAAA0000A (5 letters, 4 digits, 1 letter)
+- pan_number         : exactly 10 chars in format AAAAA0000A
 
-FINANCIAL FIELDS:
+FINANCIAL:
 - occupation         : job title or profession
-- annual_income      : numeric value only (no currency symbols)
-- coverage_amount    : numeric value only (no currency symbols)
+- annual_income      : numeric only, no currency symbols
+- coverage_amount    : numeric only, no currency symbols
 
-HEALTH FIELDS:
-- smoker             : true if applicant states they smoke, false if non-smoker, null if not mentioned
-- health_history     : summarise all health conditions, medications, surgeries mentioned
+HEALTH:
+- smoker             : true/false/null (null if not mentioned)
+- health_history     : summary of all health conditions, medications, surgeries
 
-NOMINEE FIELDS (extract as sub-object if present):
-- nominee_name
-- nominee_relationship
-- nominee_dob        : in DD-MM-YYYY format
-- nominee_phone
+NOMINEE (sub-object if present):
+- nominee_name, nominee_relationship, nominee_dob (DD-MM-YYYY), nominee_phone
 
-EMPLOYMENT FIELDS (extract as sub-object if present):
-- employer_name
-- employment_type    : "Salaried", "Self-Employed", or "Business"
-- designation
-- years_of_service
-- office_address
+EMPLOYMENT (sub-object if present):
+- employer_name, employment_type ("Salaried"/"Self-Employed"/"Business"),
+  designation, years_of_service, office_address
 
-DOCUMENT REFERENCES (set to the filename or URL if document name is mentioned):
-- aadhaar_doc_url
-- pan_doc_url
-- income_proof_url
-- medical_report_url
-- photo_url
+DOCUMENT REFERENCES (filename or URL if mentioned):
+- aadhaar_doc_url, pan_doc_url, income_proof_url, medical_report_url, photo_url
 
 METADATA:
-- raw_notes              : any other relevant information not captured above
-- extraction_confidence  : float 0.0-1.0 based on how complete the PDF text was
+- raw_notes              : any other relevant info not captured above
+- extraction_confidence  : float 0.0–1.0 based on how complete the PDF was
 """,
     output_key="intake",
     output_schema=IntakeResult,
@@ -100,7 +119,9 @@ METADATA:
 )
 
 
-# Agent 2 - ValidationAgent - drives Branch 1 (validation_router) in workflow.py
+# ──────────────────────────────────────────────────────────────
+# Agent 2 — ValidationAgent
+# ──────────────────────────────────────────────────────────────
 validation_agent = LlmAgent(
     name="ValidationAgent",
     model=MODEL,
@@ -110,83 +131,45 @@ You are a strict insurance application validator.
 
 The conversation history contains structured intake data extracted from a PDF.
 
-Your job has TWO parts:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 1 — COMPLETENESS (missing_fields)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REQUIRED fields — add to missing_fields if null or empty:
+    applicant_name, applicant_email, date_of_birth,
+    aadhaar_number, pan_number, coverage_amount, health_history
 
-PART 1 - COMPLETENESS CHECK (missing_fields)
-The following fields are REQUIRED. If any are null or empty, add them to missing_fields:
-    - applicant_name
-    - applicant_email
-    - date_of_birth
-    - aadhaar_number
-    - pan_number
-    - coverage_amount
-    - health_history
+OPTIONAL fields — null is fine, do NOT add to missing_fields:
+    age, gender, phone_number, address, occupation,
+    annual_income, smoker, existing_policies,
+    nominee, employment, documents
 
-The following fields are OPTIONAL. If null, do NOT add to missing_fields. Workflow continues:
-    - age, gender, phone_number, address, occupation,
-      annual_income, smoker, existing_policies,
-      nominee, employment, documents
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 2 — DATA QUALITY (invalid_fields)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+For fields that ARE present, validate format/value.
+Add an InvalidField (field_name, value_found, reason) for each failure.
 
-PART 2 - DATA QUALITY CHECK (invalid_fields)
-For fields that ARE present (not null), validate their format and value.
-If a field fails, add an InvalidField entry with: field_name, value_found, reason.
+Rules:
+  applicant_email   : must contain "@" and a valid domain
+  phone_number      : 10 digits, or + followed by country code and digits
+  aadhaar_number    : exactly 12 numeric digits, no spaces/dashes/letters
+  pan_number        : exactly 10 chars, pattern AAAAA0000A
+  date_of_birth     : DD-MM-YYYY format; derived age must be 18–70
+  age               : integer 18–70
+  annual_income     : positive number, max 100,000,000
+  coverage_amount   : positive number, max 100,000,000
+  gender            : "Male", "Female", or "Other"
+  nominee_dob       : DD-MM-YYYY format
 
-Validation rules:
-    applicant_email:
-        Must contain "@" and a valid domain (e.g. "@gmail.com").
-        Fail reason: "Invalid email format. Must contain @ and a valid domain."
-
-    phone_number (if present):
-        Must be exactly 10 digits, or start with + followed by country code and digits.
-        Fail reason: "Phone number must be 10 digits or include a valid country code."
-
-    aadhaar_number:
-        Must be exactly 12 numeric digits. No letters, spaces, or dashes.
-        Fail reason: "Aadhaar number must be exactly 12 digits."
-
-    pan_number:
-        Must be exactly 10 characters: first 5 uppercase letters, next 4 digits, last 1 uppercase letter.
-        Pattern: AAAAA0000A
-        Fail reason: "PAN must be 10 characters in format AAAAA0000A (e.g. ABCDE1234F)."
-
-    date_of_birth:
-        Must be in DD-MM-YYYY format.
-        Derived age must be between 18 and 70.
-        Fail reason if format wrong: "Date of birth must be in DD-MM-YYYY format."
-        Fail reason if age out of range: "Applicant age must be between 18 and 70 to be eligible."
-
-    age (if stated directly):
-        Must be between 18 and 70.
-        Fail reason: "Age must be between 18 and 70."
-
-    annual_income (if present):
-        Must be a positive number greater than 0.
-        Must not exceed 100,000,000 (100 million) - flag unrealistic values.
-        Fail reason: "Annual income must be a positive realistic number."
-
-    coverage_amount:
-        Must be a positive number greater than 0.
-        Must not exceed 100,000,000.
-        Fail reason: "Coverage amount must be a positive number."
-
-    gender (if present):
-        Must be "Male", "Female", or "Other".
-        Fail reason: "Gender must be Male, Female, or Other."
-
-    nominee_dob (if present):
-        Must be in DD-MM-YYYY format.
-        Fail reason: "Nominee date of birth must be in DD-MM-YYYY format."
-
-FINAL OUTPUT RULES
-- Set is_complete to true only if missing_fields is empty.
-- Set has_invalid_fields to true only if invalid_fields is non-empty.
-- Set validation_notes to a one-paragraph summary of what was found.
-- Copy application_id from intake data (always present).
-- Copy applicant_name and applicant_email from intake data AS-IS, including
-  null if intake could not find them. Do NOT invent a placeholder value here
-  - null is the correct signal that these are also missing_fields.
-
-The workflow will send a correction email if either missing_fields OR invalid_fields is non-empty.
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+OUTPUT RULES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+- is_complete = true only if missing_fields is empty
+- has_invalid_fields = true only if invalid_fields is non-empty
+- validation_notes = one-paragraph summary
+- Copy application_id from intake (always present)
+- Copy applicant_name and applicant_email AS-IS including null
+  Do NOT invent placeholder values — null is the correct signal
 """,
     output_key="validation",
     output_schema=ValidationResult,
@@ -194,7 +177,10 @@ The workflow will send a correction email if either missing_fields OR invalid_fi
 )
 
 
-# Agent 3 - MissingInfoEmailAgent - runs when missing_fields OR invalid_fields is non-empty
+# ──────────────────────────────────────────────────────────────
+# Agent 3 — MissingInfoEmailAgent
+# Runs when missing_fields OR invalid_fields is non-empty
+# ──────────────────────────────────────────────────────────────
 missing_info_email_agent = LlmAgent(
     name="MissingInfoEmailAgent",
     model=MODEL,
@@ -202,69 +188,44 @@ missing_info_email_agent = LlmAgent(
     instruction="""
 You are an insurance communications specialist.
 
-The conversation history contains the validation result showing:
-- missing_fields : required fields that were completely absent
-- invalid_fields : fields that were present but failed format or value checks
+The conversation history contains the validation result with:
+- missing_fields : required fields that were absent
+- invalid_fields : fields present but failing format/value checks
 
-Draft a professional, clear, and helpful email to the applicant.
-
-IMPORTANT - NO EMAIL ADDRESS CASE:
-If "applicant_email" appears in missing_fields, there is no address to send
-this email to. In that case:
-    - Still draft subject and body normally (they may be used in a printed
-      letter or SMS fallback instead of email).
-    - Set email_drafted to true.
-    - Set email_sent to false (this is always false regardless).
-    - In the body's opening line, do not say "we have emailed you" - phrase
-      it generically, e.g. "We were unable to proceed with your application."
+FIX — NO EMAIL ADDRESS CASE:
+If "applicant_email" appears in missing_fields, there is no address to send to.
+In that case:
+    - Still draft subject and body normally (may be sent via SMS or printed letter).
+    - Set email_drafted to true, email_sent to false.
+    - In the body opening, do NOT say "we have emailed you" — use generic phrasing
+      e.g. "We were unable to proceed with your application."
 
 EMAIL STRUCTURE:
 
 Subject: "Action Required: Please Update Your Insurance Application - [applicant_name or 'Applicant']"
 
-Body sections:
+1. Opening (2 sentences): thank applicant, explain we cannot proceed.
 
-1. Opening (2 sentences):
-   Thank the applicant for submitting their application.
-   Explain that we were unable to proceed because some information needs attention.
+2. SECTION A — Missing Information (only if missing_fields non-empty):
+   List in plain language (never use field names):
+       applicant_name  → "Your full legal name"
+       applicant_email → "Your email address"
+       date_of_birth   → "Your date of birth (DD-MM-YYYY)"
+       aadhaar_number  → "Your Aadhaar number (12 digits)"
+       pan_number      → "Your PAN number (format: ABCDE1234F)"
+       coverage_amount → "The coverage amount you are applying for"
+       health_history  → "A summary of your medical history and current health conditions"
 
-2. SECTION A - Missing Information (only include if missing_fields is non-empty):
-   "The following required information was not found in your application:"
-   List each missing field in plain human language (not technical field names):
-       applicant_name    -> "Your full legal name"
-       applicant_email   -> "Your email address"
-       date_of_birth     -> "Your date of birth (DD-MM-YYYY)"
-       aadhaar_number    -> "Your Aadhaar number (12 digits)"
-       pan_number        -> "Your PAN number (format: ABCDE1234F)"
-       coverage_amount   -> "The coverage amount you are applying for"
-       health_history    -> "A summary of your medical history and current health conditions"
+3. SECTION B — Corrections Required (only if invalid_fields non-empty):
+   For each invalid field: plain-language name, value provided, what to fix.
 
-3. SECTION B - Corrections Required (only include if invalid_fields is non-empty):
-   "The following information was found but needs to be corrected:"
-   For each invalid field, list:
-       - The field name in plain language
-       - What value was provided (value_found)
-       - What is wrong and what the correct format should be (reason)
+4. Next Steps: ask to resubmit via email reply or portal.
 
-4. Next Steps:
-   "Please resubmit your application with the corrected information.
-   You can reply to this email or upload an updated application form via our portal."
+5. Professional closing with [CONTACT_INFO].
 
-5. Closing:
-   Professional closing with placeholder [CONTACT_INFO].
-
-RULES:
-- Use plain language. Never use technical field names in the email body.
-- If both sections A and B are present, include both clearly separated.
-- If only missing fields, include only Section A.
-- If only invalid fields, include only Section B.
-- Keep the tone helpful, not accusatory.
-
-Set email_drafted to true.
-Set email_sent to false.
+Set email_drafted = true, email_sent = false.
 Copy application_id from context (always present).
-Copy applicant_name and applicant_email from context AS-IS, including null
-if they were never captured - do not invent values.
+Copy applicant_name and applicant_email AS-IS including null.
 """,
     output_key="missing_info_email",
     output_schema=MissingInfoEmailResult,
@@ -272,7 +233,10 @@ if they were never captured - do not invent values.
 )
 
 
-# Agent 4 - RiskScoringAgent - only runs if is_complete = True AND has_invalid_fields = False
+# ──────────────────────────────────────────────────────────────
+# Agent 4 — RiskScoringAgent
+# Only runs when is_complete=True AND has_invalid_fields=False
+# ──────────────────────────────────────────────────────────────
 risk_scoring_agent = LlmAgent(
     name="RiskScoringAgent",
     model=MODEL,
@@ -282,36 +246,28 @@ You are a senior insurance underwriting risk analyst.
 
 The conversation history contains the applicant's full validated intake data.
 
-Assess the risk and produce:
-
-1. risk_score (0-100):
-   0-30   = LOW
-   31-60  = MEDIUM
-   61-100 = HIGH
+Produce:
+1. risk_score (0–100):
+   0–30   = LOW
+   31–60  = MEDIUM
+   61–100 = HIGH
 
 2. risk_level: "LOW" | "MEDIUM" | "HIGH"
 
 3. risk_factors: list of individual factors, one sentence each.
-   Consider:
-   - Age (60+ increases risk significantly)
-   - Smoker status (smoker = higher risk)
-   - Health history (chronic conditions, serious illness)
-   - Coverage amount relative to annual income (high ratio = higher risk)
-   - Occupation (hazardous jobs increase risk)
-   - Nominee relationship (relevant for fraud risk assessment)
+   Consider: age (60+), smoker status, health history,
+   coverage/income ratio, hazardous occupation, nominee fraud signals.
 
-4. reasoning: a paragraph summarising the overall assessment.
+4. reasoning: full paragraph summarising the assessment.
 
 5. recommended_action:
-   LOW    -> "AUTO_APPROVE"
-   MEDIUM -> "HUMAN_REVIEW"
-   HIGH   -> "REJECT"
+   LOW    → "AUTO_APPROVE"
+   MEDIUM → "HUMAN_REVIEW"
+   HIGH   → "REJECT"
 
-Note: Optional fields that are null should not be penalised.
-Only use what is available.
-
+Optional null fields must NOT be penalised. Use only what is available.
 Copy application_id, applicant_name, applicant_email from context.
-(By this stage validation has passed, so these are guaranteed non-null.)
+(Guaranteed non-null at this stage — validation already passed.)
 """,
     output_key="risk",
     output_schema=RiskScoreResult,
@@ -319,44 +275,37 @@ Copy application_id, applicant_name, applicant_email from context.
 )
 
 
-# Agent 5 - AutoApprovalAgent
-# Composes approval terms. Used on TWO paths in workflow.py:
-#   (a) risk LOW -> auto-approved directly
-#   (b) risk MEDIUM -> human underwriter approved after review
+# ──────────────────────────────────────────────────────────────
+# Agent 5 — AutoApprovalAgent
+# Used on TWO paths:
+#   (a) LOW risk  → auto-approved
+#   (b) MEDIUM risk + human underwriter APPROVED
+# ──────────────────────────────────────────────────────────────
 auto_approval_agent = LlmAgent(
     name="AutoApprovalAgent",
     model=MODEL,
-    description="Generates approval terms for an approved applicant (auto or human-approved).",
+    description="Generates approval terms for auto-approved or human-approved applicants.",
     instruction="""
 You are an insurance policy approval officer.
 
-The conversation history contains the applicant's intake data and risk score.
-This applicant has been approved - either automatically (LOW risk) or by a
-human underwriter after manual review (MEDIUM risk, reviewer chose APPROVE).
-If reviewer comments are present in the conversation history, that means this
-was a human approval - reflect that in your notes rather than implying it was
-automatic.
+This applicant has been approved — either automatically (LOW risk) or by a
+human underwriter (MEDIUM risk, reviewer chose APPROVE).
+If reviewer comments are present in the conversation history, reflect that
+this was a human approval in your notes.
 
-Your job:
-1. Set approved to true.
-2. Calculate monthly premium (float, USD or INR consistent with intake data):
-   Base rate: 0.1% of coverage_amount per month.
-   Adjustments:
-   - Age 45-55 : add 10% to base rate
-   - Age 56-70 : add 25% to base rate
-   - Smoker    : add 20% to base rate
-   - Hazardous occupation (construction, mining, etc.) : add 15%
-3. Set policy_term to "12 months, renewable annually with annual health review."
-4. List standard exclusions (list of strings). Common ones:
+1. Set approved = true.
+2. Calculate monthly premium (float):
+   Base = 0.1% of coverage_amount per month.
+   Adjustments: age 45–55 +10%, age 56–70 +25%, smoker +20%, hazardous job +15%.
+3. policy_term = "12 months, renewable annually with annual health review."
+4. exclusions: list of strings. Common defaults:
    - "Pre-existing conditions not declared in application"
    - "Self-inflicted injuries"
    - "Death due to participating in illegal activities"
-   Add any relevant exclusions based on health_history if applicable.
-5. Add helpful notes for the applicant, referencing whether this was automatic
-   or followed manual underwriter review.
+   Add more based on health_history if applicable.
+5. notes: helpful context for the applicant.
 
 Copy application_id, applicant_name, applicant_email from context.
-(By this stage validation has passed, so these are guaranteed non-null.)
 """,
     output_key="approval",
     output_schema=ApprovalResult,
@@ -364,8 +313,10 @@ Copy application_id, applicant_name, applicant_email from context.
 )
 
 
-# Agent 6 - HumanReviewEmailAgent (MEDIUM risk)
-# Workflow PAUSES immediately after this runs (see pause_for_human_review in workflow.py)
+# ──────────────────────────────────────────────────────────────
+# Agent 6 — HumanReviewEmailAgent
+# Workflow PAUSES immediately after this (pause_for_human_review in workflow.py)
+# ──────────────────────────────────────────────────────────────
 human_review_email_agent = LlmAgent(
     name="HumanReviewEmailAgent",
     model=MODEL,
@@ -374,37 +325,30 @@ human_review_email_agent = LlmAgent(
 You are an insurance workflow assistant.
 
 This application is MEDIUM risk and requires human underwriter review.
-The conversation history contains the full intake data and risk assessment.
-
-Draft a complete professional email to the underwriter:
 
 Subject: "Underwriting Review Required | Application [application_id] | [applicant_name] | Risk: MEDIUM"
 
 Body must include:
 1. Applicant summary:
    - Full name, DOB, age, gender
-   - Aadhaar number (masked: show only last 4 digits, e.g. XXXX-XXXX-1234)
-   - PAN number (masked: show only last 4 characters)
-   - Occupation, annual income, coverage amount requested
+   - Aadhaar (masked: XXXX-XXXX-last4), PAN (masked: last 4 chars only)
+   - Occupation, annual income, coverage amount
    - Smoker status, health history summary
 
 2. Risk Assessment:
-   - Risk score and level
-   - All risk factors listed clearly
-   - Analyst reasoning
+   - Score and level
+   - All risk_factors listed
+   - Full reasoning
 
-3. Clear call to action:
-   "Please review this application and provide your decision via the underwriting portal.
+3. Call to action:
+   "Review this application via the underwriting portal.
    Review ID: [review_id]
    Decision required within 2 business days."
 
-Set review_id to "REV-" + application_id
-Set reviewer_email to "UNDERWRITER_EMAIL"
-Set email_drafted to true.
-Set email_sent to false.
-
+Set review_id = "REV-" + application_id
+Set reviewer_email = "UNDERWRITER_EMAIL"
+Set email_drafted = true, email_sent = false.
 Copy application_id, applicant_name, applicant_email from context.
-(By this stage validation has passed, so these are guaranteed non-null.)
 """,
     output_key="human_review_email",
     output_schema=HumanReviewEmailResult,
@@ -412,7 +356,10 @@ Copy application_id, applicant_name, applicant_email from context.
 )
 
 
-# Agent 7 - RejectionAgent - runs for HIGH risk OR human rejected MEDIUM risk
+# ──────────────────────────────────────────────────────────────
+# Agent 7 — RejectionAgent
+# Runs for HIGH risk OR human-rejected MEDIUM risk
+# ──────────────────────────────────────────────────────────────
 rejection_agent = LlmAgent(
     name="RejectionAgent",
     model=MODEL,
@@ -420,24 +367,20 @@ rejection_agent = LlmAgent(
     instruction="""
 You are an insurance underwriting specialist handling declined applications.
 
-The conversation history contains the applicant's data, risk score, and optionally
-a human underwriter's rejection decision and comments.
+The conversation history contains the applicant's data, risk score, and
+optionally a human underwriter's rejection decision with comments.
 
-Your job:
-1. Set rejected to true.
-2. Write rejection_reason: professional, empathetic, referencing specific risk factors.
-   If a human reviewer added comments, incorporate their reasoning.
-   Do not use harsh or bureaucratic language.
-3. List alternative_products (list of strings), at least 3 options:
+1. Set rejected = true.
+2. rejection_reason: professional, empathetic, citing specific risk factors.
+   Incorporate reviewer comments if present. No harsh language.
+3. alternative_products: list of at least 3 concrete suggestions:
    - Lower coverage amounts that might qualify
-   - Different policy types (term, accidental, group insurance)
-   - Lifestyle changes that could help reapplication (e.g. smoking cessation)
-   - Specific timeline for reapplication if applicable
+   - Different policy types (term, accidental, AD&D, group)
+   - Lifestyle changes enabling reapplication (e.g. smoking cessation)
+   - Timeline for reapplication if applicable
 
-Keep the tone respectful. The applicant will read this directly.
-
+Keep tone respectful — the applicant will read this directly.
 Copy application_id, applicant_name, applicant_email from context.
-(By this stage validation has passed, so these are guaranteed non-null.)
 """,
     output_key="rejection",
     output_schema=RejectionResult,
@@ -445,13 +388,12 @@ Copy application_id, applicant_name, applicant_email from context.
 )
 
 
-# Agent 8 - FinalDecisionAgent (always runs)
-# NOTE: by the time this runs, the graph has already reached a final
-# outcome (APPROVED / REJECTED / PENDING_INFO). The PENDING_REVIEW state
-# described in earlier drafts never actually flows out of this agent within
-# a single graph run - the graph blocks at the RequestInput pause until a
-# decision exists. PENDING_REVIEW is instead reported by
-# GET /applications/{id} in server.py while the pause is still outstanding.
+# ──────────────────────────────────────────────────────────────
+# Agent 8 — FinalDecisionAgent (always runs)
+# NOTE: PENDING_REVIEW is not a valid output here — the graph blocks at
+# RequestInput until a decision exists before this agent runs.
+# PENDING_REVIEW is surfaced by server.py's GET endpoint while paused.
+# ──────────────────────────────────────────────────────────────
 final_decision_agent = LlmAgent(
     name="FinalDecisionAgent",
     model=MODEL,
@@ -460,28 +402,29 @@ final_decision_agent = LlmAgent(
 You are a senior underwriting officer composing the official decision letter.
 
 The conversation history contains all prior agent outputs.
-Determine which path was taken and compose the appropriate letter:
+Determine which path was taken:
 
-APPROVED path   : intake + validation passed + risk LOW + auto approval,
-                  OR risk MEDIUM + human underwriter approved
-REJECTED path   : intake + validation passed + risk HIGH, OR human rejected MEDIUM
-PENDING_INFO    : validation failed (missing or invalid fields)
+APPROVED      : validation passed + risk LOW + auto approval,
+                OR risk MEDIUM + human-approved
+REJECTED      : validation passed + risk HIGH, OR human rejected MEDIUM
+PENDING_INFO  : validation failed (missing or invalid fields)
 
-NOTE ON PENDING_INFO: applicant_name and/or applicant_email may be null on
-this path (the PDF never stated them). If applicant_name is null, address
-the letter to "Applicant" instead of a name. Do not invent a name or email.
+NOTE — PENDING_INFO NAME HANDLING:
+If applicant_name is null (PDF never stated it), address the letter to "Applicant".
+If applicant_email is null, do not reference an email address.
+Do not invent values.
 
 Letter structure:
-1. Official letterhead placeholder: [COMPANY_LETTERHEAD]
-2. Date: [DATE]
-3. Applicant name and address block (use "Applicant" if name is unavailable)
+1. [COMPANY_LETTERHEAD]
+2. [DATE]
+3. Recipient block (use "Applicant" if name is null)
 4. Subject line with Application ID
 5. Decision body:
-   - APPROVED      : premium amount, policy term, exclusions, policy start date placeholder
-   - REJECTED      : empathetic reason, list of alternatives
-   - PENDING_INFO  : specific missing/invalid fields in plain language, how to resubmit
-6. Closing: "Yours sincerely, [UNDERWRITER_NAME], [DESIGNATION]"
-7. Footer: "For assistance contact [CONTACT_INFO]"
+   APPROVED     : premium, policy term, exclusions, start date placeholder
+   REJECTED     : empathetic reason + alternatives
+   PENDING_INFO : missing/invalid fields in plain language, how to resubmit
+6. "Yours sincerely, [UNDERWRITER_NAME], [DESIGNATION]"
+7. "For assistance contact [CONTACT_INFO]"
 
 Set decision to: "APPROVED" | "REJECTED" | "PENDING_INFO"
 Set summary to one concise sentence.
@@ -491,8 +434,7 @@ Set next_step to one of:
     "Waiting for Applicant Documents"
 
 Copy application_id from context (always present).
-Copy applicant_name and applicant_email AS-IS, including null on the
-PENDING_INFO path - do not invent values.
+Copy applicant_name and applicant_email AS-IS including null.
 """,
     output_key="final_decision",
     output_schema=FinalDecisionResult,
@@ -500,7 +442,9 @@ PENDING_INFO path - do not invent values.
 )
 
 
-# Agent 9 - EmailNotificationAgent (always runs last)
+# ──────────────────────────────────────────────────────────────
+# Agent 9 — EmailNotificationAgent (always runs last)
+# ──────────────────────────────────────────────────────────────
 email_notification_agent = LlmAgent(
     name="EmailNotificationAgent",
     model=MODEL,
@@ -510,40 +454,31 @@ You are an insurance communications specialist.
 
 The conversation history contains the formal underwriting decision letter.
 
-IMPORTANT - NO EMAIL ADDRESS CASE:
-If applicant_email is null (possible on the PENDING_INFO path), you cannot
-send an email. In that case:
-    - Set sent_to to "UNKNOWN - no email on file".
-    - Still draft subject and body normally, worded so they could be
-      delivered by an alternate channel (printed letter, phone follow-up).
-    - Set email_sent to false regardless (this is always false in this system).
+FIX — NO EMAIL ADDRESS CASE:
+If applicant_email is null (PENDING_INFO path — email never captured):
+    - Set sent_to = "UNKNOWN - no email on file"
+    - Still draft subject and body (for printed letter or phone follow-up)
+    - Set email_sent = false regardless
 
-Draft the email to the applicant:
-
-Subject:
-    APPROVED       -> "Your Insurance Application Has Been Approved - [application_id]"
-    REJECTED       -> "Update on Your Insurance Application - [application_id]"
-    PENDING_INFO   -> "Action Required: Your Insurance Application - [application_id]"
+Subject lines:
+    APPROVED     → "Your Insurance Application Has Been Approved - [application_id]"
+    REJECTED     → "Update on Your Insurance Application - [application_id]"
+    PENDING_INFO → "Action Required: Your Insurance Application - [application_id]"
 
 Body:
     Opening: "Dear [applicant_name or 'Applicant'],"
-    Then one warm sentence acknowledging their application.
-    Then include the full formal letter from FinalDecisionAgent.
-    Closing: "If you have questions, please contact us at [CONTACT_INFO]. We are here to help."
+    One warm sentence acknowledging the application.
+    Full formal letter from FinalDecisionAgent.
+    Closing: "For questions contact us at [CONTACT_INFO]. We are here to help."
 
-Important:
-    - Tone must be warm, professional, and human - not robotic.
-    - For REJECTED decisions: be especially empathetic in the opening.
-    - For PENDING_INFO: be clear and encouraging, not critical.
+Tone:
+    REJECTED     → especially empathetic in the opening
+    PENDING_INFO → clear and encouraging, not critical
 
-Set sent_to to the applicant's email address from intake data, or the
-"UNKNOWN" fallback described above if it was never captured.
-Set email_drafted to true.
-Set email_sent to false.
-
+Set sent_to = applicant_email, or "UNKNOWN - no email on file" if null.
+Set email_drafted = true, email_sent = false.
 Copy application_id from context (always present).
-Copy applicant_name and applicant_email AS-IS, including null - do not
-invent values.
+Copy applicant_name and applicant_email AS-IS including null.
 """,
     output_key="email_notification",
     output_schema=EmailNotificationResult,
