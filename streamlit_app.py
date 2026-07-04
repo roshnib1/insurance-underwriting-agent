@@ -1,66 +1,36 @@
-import requests
 import streamlit as st
+import asyncio
 
-API_URL = "http://localhost:8000"
+from main import run_workflow
 
 st.set_page_config(
     page_title="Insurance Underwriting",
-    page_icon="📄",
-    layout="wide",
+    page_icon="🏥",
+    layout="wide"
 )
 
 st.title("🏥 Insurance Underwriting System")
 
-uploaded_file = st.file_uploader(
+uploaded_pdf = st.file_uploader(
     "Upload Insurance Application PDF",
-    type=["pdf"],
+    type=["pdf"]
 )
 
-if uploaded_file is not None:
-    st.success(f"Uploaded: {uploaded_file.name}")
+if uploaded_pdf and st.button("Run Workflow"):
 
-    if st.button("Process Application"):
-        with st.spinner("Processing..."):
+    with st.spinner("Running underwriting workflow..."):
 
-            files = {
-                "file": (
-                    uploaded_file.name,
-                    uploaded_file.getvalue(),
-                    "application/pdf",
-                )
-            }
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
 
-            response = requests.post(
-                f"{API_URL}/applications",
-                files=files,
-            )
+        results = loop.run_until_complete(
+            run_workflow(pdf_bytes=uploaded_pdf.read())
+        )
 
-        if response.status_code == 200:
+    st.success("Workflow Completed!")
 
-            data = response.json()
+    st.divider()
 
-            st.success("Application Processed Successfully")
-
-            st.subheader("Application ID")
-            st.code(data["application_id"])
-
-            st.subheader("Status")
-            st.info(data["status"])
-
-            if data.get("pending_review"):
-                st.warning("Manual Underwriter Review Required")
-
-                st.json(data["pending_review"])
-
-            st.subheader("Workflow Steps")
-
-            for step in data["steps"]:
-                with st.expander(step["agent"]):
-                    st.write(step["output"])
-
-            if data.get("final_letter"):
-                st.subheader("Final Decision")
-                st.write(data["final_letter"])
-
-        else:
-            st.error(response.text)
+    for result in results:
+        with st.expander(f"🧠 {result['agent']}"):
+            st.json(result["output"])

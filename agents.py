@@ -42,11 +42,11 @@ from callbacks import (
 # OPTION A: Native Gemini (recommended by ADK)
 #   Requires GOOGLE_API_KEY with billing enabled at aistudio.google.com
 #   Your free tier quota is currently exhausted (limit: 0) — enable billing to use this.
-MODEL = Gemini(model="gemini-2.0-flash")
+#MODEL = Gemini(model="gemini-2.0-flash")
 #
 # OPTION B: Groq (free, generous quota, no billing needed)
 #   Get a free key at console.groq.com, add GROQ_API_KEY to .env
-# MODEL = LiteLlm(model="groq/llama-3.3-70b-versatile")
+MODEL = LiteLlm(model="groq/llama-3.3-70b-versatile")
 #
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -112,6 +112,14 @@ DOCUMENT REFERENCES (filename or URL if mentioned):
 METADATA:
 - raw_notes              : any other relevant info not captured above
 - extraction_confidence  : float 0.0–1.0 based on how complete the PDF was
+
+IMPORTANT OUTPUT RULES:
+- Return EVERY field defined in the output schema.
+- Never omit any field from the response.
+- If a field is not found, set its value to null.
+- Always include the field `existing_policies`, even if it is null.
+- Always include the nested objects (`nominee`, `employment`, `documents`). If they are not present, set them to null.
+- The output must exactly match the schema.
 """,
     output_key="intake",
     output_schema=IntakeResult,

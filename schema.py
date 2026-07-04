@@ -119,7 +119,10 @@ class IntakeResult(WorkflowContext):
 
     # Metadata
     raw_notes:             Optional[str] = None
-    extraction_confidence: float = Field(description="0.0–1.0 confidence in extraction quality.")
+    extraction_confidence: Optional[float] = Field(
+    default=None,
+    description="0.0–1.0 confidence in extraction quality."
+)
 
 
 # ══════════════════════════════════════════════════════════════
